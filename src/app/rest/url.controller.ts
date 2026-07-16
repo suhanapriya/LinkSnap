@@ -1,4 +1,15 @@
-import { Body, Controller, Get, Param, Post, Redirect } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Redirect,
+  Res,
+} from '@nestjs/common';
+import { Response } from 'express';
 import { UrlService } from '../url/url.service';
 import { UrlReqDto } from './dtos/requests';
 import { UrlMapper } from './mappers';
@@ -13,14 +24,25 @@ export class UrlController {
 
   @ApiResponse({
     status: 201,
-    description: 'The url has been successfully added.',
+    description: 'A new short URL has been created.',
+    type: UrlResDto,
+  })
+  @ApiResponse({
+    status: 200,
+    description:
+      'An existing short URL was found for this URL and returned (idempotent).',
     type: UrlResDto,
   })
   @Post()
-  async shortenUrl(@Body() createUrlDto: UrlReqDto): Promise<UrlResDto> {
+  async shortenUrl(
+    @Body() createUrlDto: UrlReqDto,
+    @Res() res: Response,
+  ): Promise<void> {
     const url = UrlMapper.toEntity(createUrlDto);
-    const urlEntity = await this.urlService.create(url);
-    return UrlMapper.toResponseDto(urlEntity);
+    const { url: urlEntity, isExisting } = await this.urlService.create(url);
+    const responseDto = UrlMapper.toResponseDto(urlEntity);
+    const status = isExisting ? HttpStatus.OK : HttpStatus.CREATED;
+    res.status(status).json(responseDto);
   }
 
   @ApiResponse({

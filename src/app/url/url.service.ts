@@ -10,6 +10,11 @@ import { ErrorCode } from '../exceptions/error-codes';
 const MAX_KEY_GENERATION_ATTEMPTS = 5;
 const UNIQUE_VIOLATION_CODE = '23505';
 
+export interface CreateResult {
+  url: Url;
+  isExisting: boolean;
+}
+
 @Injectable()
 export class UrlService {
   private readonly logger = new Logger(UrlService.name);
@@ -20,7 +25,13 @@ export class UrlService {
     @Inject(DATA_SOURCE) private readonly dataSource: DataSource,
   ) {}
 
-  async create(urlBody: Url): Promise<Url> {
+  async create(urlBody: Url): Promise<CreateResult> {
+    // Check for an existing non-expired short link for this URL
+    const existing = await this.findActiveByOriginalUrl(urlBody.originalUrl);
+    if (existing) {
+      return { url: existing, isExisting: true };
+    }
+
     // Generate a new short key with retry on collision
     for (let attempt = 1; attempt <= MAX_KEY_GENERATION_ATTEMPTS; attempt++) {
       const shortKey = this.generateShortKey();
@@ -31,7 +42,8 @@ export class UrlService {
       });
 
       try {
-        return await this.urlRepository.save(url);
+        const saved = await this.urlRepository.save(url);
+        return { url: saved, isExisting: false };
       } catch (error) {
         if (
           error instanceof QueryFailedError &&
@@ -74,6 +86,25 @@ export class UrlService {
     await this.urlRepository.save(url);
 
     return url.originalUrl;
+  }
+
+  private async findActiveByOriginalUrl(
+    originalUrl: string,
+  ): Promise<Url | null> {
+    const url = await this.urlRepository.findOne({
+      where: { originalUrl },
+    });
+
+    if (!url) {
+      return null;
+    }
+
+    // If expired, treat as non-existent so a fresh short link is created
+    if (url.expiresAt && url.expiresAt < new Date()) {
+      return null;
+    }
+
+    return url;
   }
 
   private generateShortKey(): string {
