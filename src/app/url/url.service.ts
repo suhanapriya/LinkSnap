@@ -1,5 +1,5 @@
-import { Injectable, Inject } from '@nestjs/common';
-import { DataSource, Repository } from 'typeorm';
+import { Injectable, Inject, Logger } from '@nestjs/common';
+import { DataSource, Repository, QueryFailedError } from 'typeorm';
 import * as crypto from 'crypto';
 import { DATA_SOURCE } from '../db/constants';
 import { URL_REPOSITORY } from './constants';
@@ -7,8 +7,13 @@ import { Url } from './entities';
 import { CustomExceptionFactory } from '../exceptions/custom-exception.factory';
 import { ErrorCode } from '../exceptions/error-codes';
 
+const MAX_KEY_GENERATION_ATTEMPTS = 5;
+const UNIQUE_VIOLATION_CODE = '23505';
+
 @Injectable()
 export class UrlService {
+  private readonly logger = new Logger(UrlService.name);
+
   constructor(
     @Inject(URL_REPOSITORY)
     readonly urlRepository: Repository<Url>,
@@ -16,14 +21,39 @@ export class UrlService {
   ) {}
 
   async create(urlBody: Url): Promise<Url> {
-    const shortKey = await this.generateShortKey(urlBody.originalUrl);
-    const url = this.urlRepository.create({
-      originalUrl: urlBody.originalUrl,
-      shortKey,
-      expiresAt: urlBody.expiresAt,
-    });
+    // Generate a new short key with retry on collision
+    for (let attempt = 1; attempt <= MAX_KEY_GENERATION_ATTEMPTS; attempt++) {
+      const shortKey = this.generateShortKey();
+      const url = this.urlRepository.create({
+        originalUrl: urlBody.originalUrl,
+        shortKey,
+        expiresAt: urlBody.expiresAt,
+      });
 
-    return this.urlRepository.save(url);
+      try {
+        return await this.urlRepository.save(url);
+      } catch (error) {
+        if (
+          error instanceof QueryFailedError &&
+          (error as any).code === UNIQUE_VIOLATION_CODE
+        ) {
+          this.logger.warn(
+            `Short key collision on attempt ${attempt}/${MAX_KEY_GENERATION_ATTEMPTS}, retrying...`,
+          );
+          if (attempt === MAX_KEY_GENERATION_ATTEMPTS) {
+            throw CustomExceptionFactory.create(
+              ErrorCode.INTERNAL_SERVER_ERROR,
+              'Failed to generate a unique short key after multiple attempts',
+            );
+          }
+          continue;
+        }
+        throw error; // Re-throw non-collision errors
+      }
+    }
+
+    // Unreachable, but satisfies TypeScript
+    throw CustomExceptionFactory.create(ErrorCode.INTERNAL_SERVER_ERROR);
   }
 
   async getOriginalUrl(shortKey: string): Promise<string | null> {
@@ -46,21 +76,7 @@ export class UrlService {
     return url.originalUrl;
   }
 
-  private async generateShortKey(originalUrl: string): Promise<string> {
-    const existingUrl = await this.urlRepository.findOne({
-      where: { originalUrl },
-    });
-    if (existingUrl) {
-      return existingUrl.shortKey;
-    }
-    let shortKey: string;
-    let exists: boolean;
-
-    do {
-      shortKey = crypto.randomBytes(4).toString('hex');
-      exists = !!(await this.urlRepository.findOne({ where: { shortKey } }));
-    } while (exists);
-
-    return shortKey;
+  private generateShortKey(): string {
+    return crypto.randomBytes(4).toString('hex');
   }
 }
